@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>ティア表メーカー</title>
+<meta name="claude:search" content="自分の好きな項目や画像をランク分けできるティア表作成ツールです。ドラッグやタップで並べ替え、段の名前と色も変えられます。tier list maker、ランキング表。">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@500;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#e9edf3;--row:#fff;--ink:#1c2340;--line:#1c2340;--accent:#3d4fd1;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#151a2e;--row:#222944;--ink:#eef0fa;--line:#070a15;--accent:#8c9bff}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#151a2e;--row:#222944;--ink:#eef0fa;--line:#070a15;--accent:#8c9bff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:500 15px "M PLUS Rounded 1c",sans-serif}
+main{max-width:860px;margin:auto;padding:16px}
+input,textarea,button,.file{font:inherit;color:inherit;background:var(--row);border:2px solid var(--line);border-radius:6px;padding:7px 11px}
+button,.file{cursor:pointer}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+#title{width:100%;font-size:24px;font-weight:800;background:none;border-color:transparent;padding-left:0}
+#board{border:3px solid var(--line);border-radius:8px;overflow:hidden;margin:8px 0}
+.tier{display:flex;border-bottom:3px solid var(--line);background:var(--row)}
+.tier:last-child{border:0}
+.label{width:84px;flex:none;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:4px;color:#161a2e}
+.label input[type=text]{width:100%;text-align:center;font-size:24px;font-weight:800;background:none;border:0;padding:0;color:inherit}
+.tools{display:flex;gap:2px}
+.tools button,.tools input{width:22px;height:22px;padding:0;border:0;background:#ffffff80;color:#161a2e;border-radius:4px;font-size:12px}
+.zone{flex:1;display:flex;flex-wrap:wrap;align-content:flex-start;gap:4px;padding:4px;min-height:80px;min-width:0}
+#pool{background:var(--row);border:2px dashed var(--accent);border-radius:8px;margin-bottom:12px}
+.item{position:relative;width:76px;height:76px;border-radius:6px;background:var(--bg);display:flex;align-items:center;justify-content:center;text-align:center;font-size:13px;line-height:1.25;overflow:hidden;overflow-wrap:anywhere;padding:3px;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;border:2px solid transparent}
+.item.img{padding:0}
+.item img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none}
+.item span{pointer-events:none}.item.img span{position:absolute;bottom:0;left:0;right:0;background:#000b;color:#fff;font-size:11px;padding:1px 3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#panel[hidden]{display:none}[hidden]{display:none!important}
+.item.sel{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent)}
+.ghost{position:fixed;pointer-events:none;opacity:.85;transform:translate(-50%,-50%);z-index:9}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0;align-items:flex-start}
+textarea{flex:1 1 220px;resize:vertical}
+small{display:block;margin:4px 0}
+</style>
+</head>
+<body>
+<main>
+<input id="title" aria-label="ティア表のタイトル">
+<div id="board"></div>
+<small>ドラッグで移動。項目をタップすると名前の編集・削除ができ、続けて段をタップすると移動します。</small>
+<div id="panel" class="bar" hidden><input id="name" placeholder="項目の名前" aria-label="選択中の項目の名前" maxlength="60"><button id="del">この項目を削除</button></div>
+<div id="pool" class="zone" data-z="pool"></div>
+<div class="bar"><label class="file" id="up">画像を追加<input id="file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden></label>
+<textarea id="text" rows="1" placeholder="文字だけの項目（改行で複数）"></textarea><button id="add">文字の項目を追加</button></div>
+<div class="bar"><button id="addTier">段を追加</button><button id="back">全部を未分類に戻す</button></div>
+<small id="msg" role="status">接続しています…</small>
+</main>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="firebase-config.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const DEF=[['s','S','#ff7b7b'],['a','A','#ffb46b'],['b','B','#ffe06b'],['c','C','#9fe08a'],['d','D','#8cc8ff']];
+let db,sel=null,drag=null,shown=null,items={},saved={},title='みんなのティア表';
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+const say=t=>$('msg').textContent=t;
+const fail=()=>say('保存できませんでした。編集権限と通信状態を確認して、再読み込みしてください。');
+const chain={};
+function write(path,fn){chain[path]=(chain[path]||Promise.resolve()).then(()=>fn(db.doc(path))).catch(fail)}
+const tiers=()=>{const m={};DEF.forEach(([id,name,color],i)=>m[id]={name,color,order:i+1});
+for(const id in saved)m[id]={...m[id],...saved[id]};
+return Object.entries(m).filter(([,t])=>!t.deleted).map(([id,t])=>({...t,id})).sort((a,b)=>a.order-b.order||a.id.localeCompare(b.id))};
+const zoneOf=it=>tiers().some(t=>t.id===it.tier)?it.tier:'pool';
+const list=z=>Object.entries(items).filter(([,it])=>zoneOf(it)===z).sort(([i,a],[j,b])=>a.order-b.order||i.localeCompare(j)).map(([id])=>id);
+function setTier(id,patch){const next={...tiers().find(t=>t.id===id),...saved[id],...patch};delete next.id;saved[id]=next;write('tiers/'+id,d=>d.set(next))}
+function setItem(id,patch){items[id]={...items[id],...patch};write('items/'+id,d=>d.update(patch))}
+function addItem(d){const id=uid(),it={tier:'pool',order:Date.now(),...d};items[id]=it;write('items/'+id,r=>r.set(it));return id}
+function move(id,z,before){if(!db||!items[id]||id===before)return;const l=list(z).filter(x=>x!==id);let i=l.indexOf(before);if(i<0)i=l.length;
+const p=items[l[i-1]],n=items[l[i]];
+const order=p&&n?(p.order+n.order)/2:p?p.order+1000:n?n.order-1000:Date.now();
+setItem(id,{tier:z,order});sel=null;render()}
+function el(tag,props){return Object.assign(document.createElement(tag),props)}
+function item(id){const d=items[id],e=el('div',{className:'item'+(sel===id?' sel':''),tabIndex:0,title:d.name});e.dataset.id=id;
+if(d.img){e.classList.add('img');e.append(el('img',{src:d.img,alt:d.name}))}
+e.append(el('span',{textContent:d.name}));
+e.onkeydown=ev=>{if(ev.key==='Enter'){sel=sel===id?null:id;render()}};return e}
+function panel(){const it=items[sel];if(!it)sel=null;$('panel').hidden=!it;
+if(it&&(shown!==sel||document.activeElement!==$('name')))$('name').value=it.name;shown=sel}
+function render(){panel();
+if(document.activeElement!==$('title'))$('title').value=title;
+$('pool').replaceChildren(...list('pool').map(item));
+const f=document.activeElement;if(f&&f.matches('#board input'))return;
+const T=tiers();
+$('board').replaceChildren(...T.map((t,i)=>{
+const row=el('div',{className:'tier'}),lab=el('div',{className:'label'}),tools=el('div',{className:'tools'}),zone=el('div',{className:'zone',tabIndex:0});
+lab.style.background=t.color;zone.dataset.z=t.id;
+const name=el('input',{type:'text',value:t.name,ariaLabel:'段の名前',maxLength:12});name.onchange=()=>setTier(t.id,{name:name.value});name.onblur=()=>setTimeout(render);
+const col=el('input',{type:'color',value:t.color,title:'色を変える'});col.onchange=()=>{lab.style.background=col.value;setTier(t.id,{color:col.value})};col.onblur=name.onblur;
+const btn=(s,title,fn)=>el('button',{textContent:s,title,onclick:()=>{if(db){fn();render()}}});
+const swap=j=>{const o=T[j];if(o){setTier(t.id,{order:o.order});setTier(o.id,{order:t.order})}};
+tools.append(btn('↑','上へ',()=>swap(i-1)),btn('↓','下へ',()=>swap(i+1)),col,btn('×','段を削除（項目は未分類へ）',()=>setTier(t.id,{deleted:true})));
+zone.append(...list(t.id).map(item));
+zone.onkeydown=ev=>{if(ev.key==='Enter'&&ev.target===zone&&sel)move(sel,t.id)};
+lab.append(name,tools);row.append(lab,zone);return row}))}
+document.addEventListener('pointerdown',e=>{const it=e.target.closest('.item');if(it&&e.button===0)drag={id:it.dataset.id,el:it,x:e.clientX,y:e.clientY}});
+document.addEventListener('pointermove',e=>{if(!drag)return;
+if(!drag.ghost){if(Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<6)return;drag.ghost=drag.el.cloneNode(true);drag.ghost.classList.add('ghost');document.body.append(drag.ghost)}
+drag.ghost.style.left=e.clientX+'px';drag.ghost.style.top=e.clientY+'px';
+if(e.clientY<60)scrollBy(0,-12);if(e.clientY>innerHeight-60)scrollBy(0,12)});
+function end(e){const d=drag;drag=null;if(d&&d.ghost)d.ghost.remove();if(e.type==='pointercancel')return;
+const hit=document.elementFromPoint(e.clientX,e.clientY);if(!hit)return;
+const over=hit.closest('.item'),row=hit.closest('.tier'),zone=hit.closest('.zone')||(row&&row.querySelector('.zone'));
+if(d&&d.ghost){if(!zone)return;let before=over&&over.dataset.id;
+if(over){const r=over.getBoundingClientRect();if(e.clientX>r.left+r.width/2){const n=over.nextElementSibling;before=n&&n.dataset.id}}
+move(d.id,zone.dataset.z,before)}
+else if(d){if(sel&&sel!==d.id)move(sel,zone.dataset.z,d.id);else{sel=sel?null:d.id;render()}}
+else if(sel&&zone&&!hit.closest('input,button'))move(sel,zone.dataset.z)}
+document.addEventListener('pointerup',end);document.addEventListener('pointercancel',end);
+$('title').onchange=e=>{title=e.target.value;if(db)write('meta/board',d=>d.set({title}))};
+$('name').onchange=e=>{if(items[sel]){setItem(sel,{name:e.target.value.trim()});render()}};
+$('name').onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)e.target.blur()};
+$('add').onclick=()=>{if(!db)return;$('text').value.split('\n').map(s=>s.trim()).filter(Boolean).forEach(name=>addItem({name}));$('text').value='';render()};
+$('file').onchange=async e=>{const files=[...e.target.files];e.target.value='';let bad=0,n=0;
+for(const f of files){say('アップロード中… '+(++n)+'/'+files.length);
+try{const b=await createImageBitmap(f),s=Math.min(b.width,b.height),c=el('canvas',{width:240,height:240});
+c.getContext('2d').drawImage(b,(b.width-s)/2,(b.height-s)/2,s,s,0,0,240,240);
+const blob=await new Promise(r=>c.toBlob(r,'image/webp',.85));const url=await new Promise((r,j)=>{const fr=new FileReader();fr.onload=()=>r(fr.result);fr.onerror=j;fr.readAsDataURL(blob)});
+sel=addItem({img:url,name:f.name.replace(/\.[^.]+$/,'').slice(0,60)});render()}catch(x){bad++}}
+say(bad?bad+'件をアップロードできませんでした。形式（PNG・JPEG）と権限を確認してください。':'')};
+$('addTier').onclick=()=>{if(!db)return;setTier(uid(),{name:'新',color:'#c9b6ff',order:Date.now(),deleted:false});render()};
+$('del').onclick=()=>{const id=sel,it=items[id];if(!it)return;delete items[id];sel=null;write('items/'+id,d=>d.delete());render()};
+let armed;
+$('back').onclick=e=>{const b=e.target,label='全部を未分類に戻す';if(!db)return;if(!armed){b.textContent='もう一度押すと全員の表が戻ります';armed=setTimeout(()=>{armed=0;b.textContent=label},3000);return}
+clearTimeout(armed);armed=0;b.textContent=label;for(const id in items)if(items[id].tier!=='pool')setItem(id,{tier:'pool'});sel=null;render()};
+render();$('up').hidden=true;
+(async()=>{try{firebase.initializeApp(window.FIREBASE_CONFIG);await firebase.auth().signInAnonymously();db=firebase.firestore()}
+catch(e){say('Firebaseに接続できません。firebase-config.js と匿名認証の設定を確認してください。');return}
+$('up').hidden=false;say('');
+const map=s=>Object.fromEntries(s.docs.map(d=>[d.id,{...d.data()}]));
+db.collection('items').onSnapshot(s=>{items=map(s);render()},fail);
+db.collection('tiers').onSnapshot(s=>{saved=map(s);render()},fail);
+db.collection('meta').onSnapshot(s=>{const m=map(s).board;if(m){title=m.title;render()}},fail)})();
+</script>
+</body>
+</html>
